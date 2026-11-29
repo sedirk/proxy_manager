@@ -16,6 +16,7 @@ from .changes import compare
 from .policy import Policy, validate_plan
 from .privacy import redact
 from .relay import RelayManager
+from .process_routing import ProcessRouting
 from .store import Store, default_plan, now
 from .system_proxy import SystemLease, fingerprint
 
@@ -79,6 +80,7 @@ class Service:
         self.scan_lock = threading.Lock()
         self.probe_slots = threading.BoundedSemaphore(2)
         self.control_port = control_port
+        self.process_routing = ProcessRouting(self.root, control_port)
         self.relay = RelayManager(deny_ports=(control_port,) if control_port else ())
         self.lease = lease or SystemLease(self.root / '.local' / 'recovery')
         self.snapshot = self.store.read('snapshot.json', {})
@@ -757,6 +759,7 @@ class Service:
             try:
                 self.stop()
                 self.lease.close()
+                self.process_routing.close()
                 self.closed = True
             finally:
                 self.closing = False

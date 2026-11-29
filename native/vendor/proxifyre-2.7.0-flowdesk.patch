@@ -1,0 +1,787 @@
+diff --git a/netlib/src/iphelper/network_adapter_info.h b/netlib/src/iphelper/network_adapter_info.h
+index 9b99e43..e69e597 100644
+--- a/netlib/src/iphelper/network_adapter_info.h
++++ b/netlib/src/iphelper/network_adapter_info.h
+@@ -332,7 +332,8 @@ namespace iphelper
+             description_(address->Description),
+             friendly_name_(address->FriendlyName),
+             physical_address_(address->PhysicalAddress),
+-            mtu_(static_cast<uint16_t>(address->Mtu)),
++            mtu_(address->Mtu),
++            hardware_interface_(if_table->Table[index].InterfaceAndOperStatusFlags.HardwareInterface != 0),
+             transmit_link_speed_(address->TransmitLinkSpeed),
+             receive_link_speed_(address->ReceiveLinkSpeed),
+             luid_(address->Luid),
+@@ -584,7 +585,8 @@ namespace iphelper
+         /// Gets network interface MTU
+         /// </summary>
+         /// <returns>Network interface MTU</returns>
+-        [[nodiscard]] uint16_t get_mtu() const noexcept { return mtu_; }
++        [[nodiscard]] uint32_t get_mtu() const noexcept { return mtu_; }
++        [[nodiscard]] bool is_hardware_interface() const noexcept { return hardware_interface_; }
+ 
+         /// <summary>
+         /// Gets network interface IF_TYPE:
+@@ -1492,7 +1494,8 @@ namespace iphelper
+         /// <summary>
+         /// The maximum transmission unit (MTU) size, in bytes.
+         /// </summary>
+-        uint16_t mtu_;
++        uint32_t mtu_;
++        bool hardware_interface_;
+         /// <summary>
+         /// The current speed in bits per second of the transmit link for the adapter.
+         /// </summary>
+diff --git a/netlib/src/proxy/flowdesk_capture_policy.h b/netlib/src/proxy/flowdesk_capture_policy.h
+new file mode 100644
+index 0000000..7635981
+--- /dev/null
++++ b/netlib/src/proxy/flowdesk_capture_policy.h
+@@ -0,0 +1,159 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <windows.h>
++
++namespace proxy::flowdesk
++{
++    inline bool same_text(const std::wstring_view left, const std::wstring_view right)
++    {
++        return !left.empty() && left.size() == right.size()
++            && CompareStringOrdinal(left.data(), static_cast<int>(left.size()),
++                                    right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
++    }
++
++    inline std::wstring normal_path(std::wstring value)
++    {
++        std::replace(value.begin(), value.end(), L'/', L'\\');
++        if (value.starts_with(L"\\\\?\\") || value.starts_with(L"\\??\\"))
++        {
++            value.erase(0, 4);
++            if (same_text(std::wstring_view(value).substr(0, 4), L"UNC\\"))
++                value.replace(0, 4, L"\\\\");
++        }
++        return value;
++    }
++
++    // Use the observed DOS or native path; map a DOS selector only when the owner
++    // supplied an NT path. A partial path must never capture an unrelated process.
++    template <class ToDevice>
++    bool exact_owner(const std::wstring& selector, const std::wstring& name,
++                     const std::wstring& path, const std::wstring& device_path, ToDevice to_device)
++    {
++        if (selector.find_first_of(L"\\/") == std::wstring::npos)
++            return same_text(selector, name);
++        const auto wanted = normal_path(selector);
++        const bool dos = wanted.size() > 2 && wanted[1] == L':' && wanted[2] == L'\\';
++        const bool unc = wanted.starts_with(L"\\\\");
++        const bool native = same_text(std::wstring_view(wanted).substr(0, 8), L"\\Device\\");
++        if (!dos && !unc && !native)
++            return false;
++        const auto observed = normal_path(path);
++        const auto device = normal_path(device_path);
++        if (same_text(wanted, observed) || same_text(wanted, device))
++            return true;
++        if (dos && same_text(std::wstring_view(observed).substr(0, 8), L"\\Device\\"))
++            return same_text(to_device(wanted), observed);
++        return false;
++    }
++
++    [[nodiscard]] constexpr bool eligible_adapter(const bool hardware, const std::uint32_t mtu)
++    {
++        return hardware && mtu > 0 && mtu <= 1500;
++    }
++
++    enum class bind_result { bound, occupied, failed };
++
++    template <class Bind>
++    bool select_listener(const bool limited_range, const std::uint16_t requested, Bind bind)
++    {
++        if (!limited_range)
++            return bind(requested) == bind_result::bound;
++        for (std::uint16_t port = 45200; port <= 45455; ++port)
++        {
++            const auto result = bind(port);
++            if (result != bind_result::occupied)
++                return result == bind_result::bound;
++        }
++        return false;
++    }
++
++    struct handle
++    {
++        HANDLE value{};
++        ~handle() { if (value) CloseHandle(value); }
++        handle() = default;
++        handle(const handle&) = delete;
++        handle& operator=(const handle&) = delete;
++    };
++
++    struct principal
++    {
++        DWORD session{};
++        alignas(DWORD) std::array<BYTE, SECURITY_MAX_SID_SIZE> sid{};
++        bool valid{};
++    };
++
++    inline principal process_principal(HANDLE process)
++    {
++        principal result;
++        handle token;
++        DWORD size{};
++        alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
++        if (!OpenProcessToken(process, TOKEN_QUERY, &token.value)
++            || !GetTokenInformation(token.value, TokenSessionId, &result.session, sizeof(result.session), &size)
++            || !GetTokenInformation(token.value, TokenUser, buffer, sizeof(buffer), &size))
++            return result;
++        const auto sid = reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid;
++        result.valid = IsValidSid(sid) && CopySid(SECURITY_MAX_SID_SIZE, result.sid.data(), sid);
++        return result;
++    }
++
++    inline std::wstring image_path(HANDLE process, DWORD flags)
++    {
++        std::wstring path(MAX_PATH, L'\0');
++        for (;;)
++        {
++            auto size = static_cast<DWORD>(path.size());
++            if (QueryFullProcessImageNameW(process, flags, path.data(), &size))
++            {
++                path.resize(size);
++                return path;
++            }
++            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || path.size() >= 32768)
++                return {};
++            path.resize(32768);
++        }
++    }
++
++    // Re-open the attributed PID and use one handle to verify its current image,
++    // primary user SID and session before selecting this connection for capture.
++    template <class ToDevice>
++    bool verified_process(const DWORD pid, const std::wstring& selector, ToDevice to_device)
++    {
++        static auto self = process_principal(GetCurrentProcess());
++        handle process;
++        process.value = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
++        if (!self.valid || !process.value)
++            return false;
++        auto other = process_principal(process.value);
++        if (!other.valid || self.session != other.session || !EqualSid(self.sid.data(), other.sid.data()))
++            return false;
++        const auto path = image_path(process.value, 0);
++        if (path.empty())
++            return false;
++        const auto name = path.substr(path.find_last_of(L"\\/") + 1);
++        if (exact_owner(selector, name, path, L"", to_device))
++            return true;
++        const auto wanted = normal_path(selector);
++        return same_text(std::wstring_view(wanted).substr(0, 8), L"\\Device\\")
++            && same_text(wanted, image_path(process.value, PROCESS_NAME_NATIVE));
++    }
++
++    inline std::optional<std::string> tcp_username(
++        const std::optional<std::pair<std::string, std::string>>& credentials,
++        const bool loopback, const std::uint16_t original_port)
++    {
++        if (!credentials)
++            return std::nullopt;
++        if (loopback && credentials->first == "FlowDeskOriginalPort")
++            return std::to_string(original_port);
++        return credentials->first;
++    }
++}
+diff --git a/netlib/src/proxy/process_routing_policy.h b/netlib/src/proxy/process_routing_policy.h
+index aef8b90..6e2ebb8 100644
+--- a/netlib/src/proxy/process_routing_policy.h
++++ b/netlib/src/proxy/process_routing_policy.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include "flowdesk_capture_policy.h"
++
+ namespace proxy
+ {
+     /**
+@@ -92,86 +94,25 @@ namespace proxy
+         return true;
+     }
+ 
+-    /**
+-     * @brief Matches an application name pattern against the process details with exclusion support.
+-     *
+-     * Matching semantics:
+-     *   - A NAME entry (no path separator) matches the process's bare name ANCHORED to the
+-     *     whole filename: an exact match, or the entry as the filename stem immediately followed
+-     *     by '.' (so a short pattern like "NOTE" does not match "EVILNOTE.EXE").
+-     *   - A PATH entry (contains '/' or '\\') matches as a SUBSTRING against the full path.
+-     *   - An EMPTY entry ("") is the CATCH-ALL: it matches ANY process not in the exclusion list.
+-     *   - Exclusion entries match as SUBSTRINGS of the name (or of the full path for path-form
+-     *     entries); a process matching one is marked excluded and never matches.
+-     * Comparisons are effectively case-insensitive because inputs are already upper-cased by the
+-     * caller. The current process (by PID) never matches, and in limited mode neither does an
+-     * unresolved owner.
+-     *
+-     * @param app The upper-cased application name or pattern.
+-     * @param process The owner to check; its excluded flag is set when an exclusion matches.
+-     * @param rules The router's exclusion list, limited-mode flag, and current process ID.
+-     * @return true if the process matches @p app and is neither excluded nor the current process.
+-     */
++    // FlowDesk captures only an explicitly selected executable with a known owner.
+     [[nodiscard]] inline bool match_owner_to_app(const std::wstring& app, iphelper::network_process& process,
+         const owner_match_rules& rules)
+     {
+-        // In explicitly enabled limited/unelevated mode, process attribution is
+-        // best-effort. Never let an unresolved synthetic owner match either a named
+-        // application or the empty catch-all pattern; its traffic must remain direct.
+-        // The flag defaults to false, preserving the existing elevated/service behavior.
+-        if (should_bypass_unresolved_process(rules.bypass_unresolved_processes, process.resolved))
+-            return false;
+-
+-        // Exclude the current process by process ID (not cached since it's a quick check)
+-        if (process.id == rules.current_process_id)
++        if (app.empty() || !process.resolved || !process.id || process.id == rules.current_process_id)
+             return false;
+ 
+-        // Matches a configured executable name (one without a path separator) against the
+-        // process's bare name. Anchored to the whole filename -- an exact match, or the
+-        // entry as the filename stem immediately followed by an extension -- so a short
+-        // pattern can't match an unrelated process (e.g. "NOTE" matching "EVILNOTE.EXE").
+-        // Inputs are already uppercased by the caller. Path-form entries (containing a
+-        // separator) still use substring matching against the full path.
+-        const auto name_matches = [](const std::wstring& name, const std::wstring& entry)
++        const auto matches = [&process](const std::wstring& entry)
+         {
+-            if (entry.empty())
+-                return false;
+-            if (name == entry)
+-                return true;
+-            return name.size() > entry.size()
+-                && name.compare(0, entry.size(), entry) == 0
+-                && name[entry.size()] == L'.';
++            return flowdesk::exact_owner(entry, process.name, process.path_name,
++                process.device_path_name, iphelper::network_process::convert_to_device_path);
+         };
+-
+-        // Check exclusion list. Excludes use SUBSTRING matching for BOTH name and path forms.
+-        // An exclusion is a safety / bypass rule ("keep this app OUT of the proxy"), so it must
+-        // be permissive -- matching more processes rather than fewer -- to avoid accidentally
+-        // routing traffic the user meant to keep direct (a real risk when combined with a ""
+-        // catch-all proxy). This preserves the pre-v2.3.0 behavior; appName matching above stays
+-        // anchored (where being precise is the safe direction). An empty entry is ignored so it
+-        // cannot match every process.
+-        for (const auto& excluded_entry : rules.excluded_list) {
+-            if (!excluded_entry.empty() &&
+-                ((excluded_entry.find_first_of(L"\\/") != std::wstring::npos)
+-                    ? (process.path_name.find(excluded_entry) != std::wstring::npos)
+-                    : (process.name.find(excluded_entry) != std::wstring::npos))
+-                ) {
+-                process.excluded = true;
+-                return false; // Excluded
+-            }
++        if (std::ranges::any_of(rules.excluded_list, matches))
++        {
++            process.excluded = true;
++            return false;
+         }
+-
+-        // An empty app pattern is the catch-all: match ANY process not excluded above. This
+-        // restores the long-standing behavior (before matching was anchored) where a substring
+-        // find("") matched every process, letting an appNames entry of "" act as a default /
+-        // fallback proxy for all remaining traffic. Non-empty names keep the anchored matching
+-        // above (so a short pattern still can't match an unrelated process).
+-        if (app.empty())
+-            return true;
+-
+-        return (app.find(L'\\') != std::wstring::npos || app.find(L'/') != std::wstring::npos)
+-                ? (process.path_name.find(app) != std::wstring::npos)
+-                : name_matches(process.name, app);
++        return matches(app) && flowdesk::verified_process(process.id, app,
++            iphelper::network_process::convert_to_device_path);
+     }
+ 
+     /**
+diff --git a/netlib/src/proxy/socks5_local_udp_proxy_server.h b/netlib/src/proxy/socks5_local_udp_proxy_server.h
+index 7f7f6ad..8cdb3d0 100644
+--- a/netlib/src/proxy/socks5_local_udp_proxy_server.h
++++ b/netlib/src/proxy/socks5_local_udp_proxy_server.h
+@@ -1357,7 +1357,7 @@ namespace proxy
+          *
+          * @param it Valid iterator into proxy_sockets_ for the failed session.
+          */
+-        void cleanup_failed_proxy_socket(const decltype(proxy_sockets_)::iterator it)
++        void cleanup_failed_proxy_socket(const typename decltype(proxy_sockets_)::iterator it)
+         {
+             if (it->second)
+             {
+diff --git a/netlib/src/proxy/socks_local_router.h b/netlib/src/proxy/socks_local_router.h
+index 056995f..db735c4 100644
+--- a/netlib/src/proxy/socks_local_router.h
++++ b/netlib/src/proxy/socks_local_router.h
+@@ -141,8 +141,8 @@ namespace proxy
+          *        because IPv4 and IPv6 connections may reuse the same source port
+          *        value independently.
+          */
+-        std::unordered_map<uint16_t, tcp_mapper_entry> tcp_mapper_;
+-        std::unordered_map<uint16_t, tcp_mapper_entry_v6> tcp_mapper_v6_;
++        std::unordered_map<net::ip_session<net::ip_address_v4>, tcp_mapper_entry> tcp_mapper_;
++        std::unordered_map<net::ip_session<net::ip_address_v6>, tcp_mapper_entry_v6> tcp_mapper_v6_;
+ 
+         /**
+          * @brief Maximum age for a tcp_mapper_ entry before it is considered stale and
+@@ -1371,13 +1371,17 @@ namespace proxy
+             auto tcp_server = (protocols == both || protocols == tcp)
+                 ? std::make_unique<tcp_server_t>(
+                     0, io_port_,
+-                    [this, upstream, cred_pair, upstream_options](const AddrT address, const uint16_t port)  // NOLINT(clang-diagnostic-padded)
++                    [this, upstream, cred_pair, upstream_options](const AddrT address, const uint16_t port,
++                        const AddrT local_address, const uint16_t listener_port)
+                         -> std::tuple<AddrT, uint16_t, std::unique_ptr<tcp_negotiate_t>>
+                     {
+                         auto& mapper = tcp_mapper_for<AddrT>();
+                         std::scoped_lock lock(tcp_mapper_lock_for<AddrT>());
+ 
+-                        if (const auto it = mapper.find(port); it != mapper.end())
++                        // Reverted frames swap the IPs, preserving the client's source port.
++                        // A plain inbound accept has no matching four-tuple from a captured SYN.
++                        const net::ip_session<AddrT> redirected{local_address, address, port, listener_port};
++                        if (const auto it = mapper.find(redirected); it != mapper.end())
+                         {
+                             // Discard stale entries whose age has exceeded the TTL.
+                             // Eviction is performed asynchronously by the resolver
+@@ -1405,13 +1409,15 @@ namespace proxy
+                             return std::make_tuple(upstream.ip, upstream.port,
+                                 std::make_unique<tcp_negotiate_t>(
+                                     remote_address, remote_port,
+-                                    cred_pair ? std::optional(cred_pair.value().first) : std::nullopt,
++                                    flowdesk::tcp_username(cred_pair, is_loopback_address(
++                                        reinterpret_cast<const uint8_t*>(&upstream.ip), sizeof(upstream.ip)), port),
+                                     cred_pair ? std::optional(cred_pair.value().second) : std::nullopt,
+                                     upstream_options));
+                         }
+ 
+                         return std::make_tuple(AddrT{}, 0, nullptr);
+-                    }, log_level_, log_stream_)
++                    }, log_level_, log_stream_, cred_pair && cred_pair->first == "FlowDeskOriginalPort" &&
++                        is_loopback_address(reinterpret_cast<const uint8_t*>(&upstream.ip), sizeof(upstream.ip)))
+                 : nullptr;
+ 
+             auto udp_server = (protocols == both || protocols == udp)
+@@ -2748,7 +2754,7 @@ namespace proxy
+          */
+         template <typename AddrT>
+         packet_filter::packet_action handle_dns_tcp(netlib::ndisapi::intermediate_buffer& buffer,
+-            const dns_route<AddrT>& route, const AddrT& destination, const uint16_t source_port,
++            const dns_route<AddrT>& route, const AddrT& source, const AddrT& destination, const uint16_t source_port,
+             const uint16_t destination_port, const uint8_t tcp_flags)
+         {
+             using action_type = packet_filter::packet_action::action_type;
+@@ -2778,7 +2784,7 @@ namespace proxy
+ 
+                 {
+                     std::scoped_lock lock(tcp_mapper_lock_for<AddrT>());
+-                    tcp_mapper_for<AddrT>()[source_port] =
++                    tcp_mapper_for<AddrT>()[{source, destination, source_port, route.decision.listener_port}] =
+                         tcp_mapper_entry_t<AddrT>{ std::chrono::steady_clock::now(), upstream_destination };
+                 }
+ 
+@@ -3331,7 +3337,8 @@ namespace proxy
+                         return std::nullopt;
+ 
+                     dns.decision = apply_fragmentation(dns.decision, fragment == ipv4_fragment::first);
+-                    return handle_dns_tcp<net::ip_address_v4>(buffer, dns, net::ip_address_v4{ ip_header->ip_dst },
++                    return handle_dns_tcp<net::ip_address_v4>(buffer, dns, net::ip_address_v4{ ip_header->ip_src },
++                        net::ip_address_v4{ ip_header->ip_dst },
+                         ntohs(tcp_header->th_sport), ntohs(tcp_header->th_dport), tcp_header->th_flags);
+                 }
+             }
+@@ -3368,7 +3375,7 @@ namespace proxy
+                 if ((tcp_header->th_flags & (TH_SYN | TH_ACK)) == TH_SYN)
+                 {
+                     std::scoped_lock lock(tcp_mapper_lock_);
+-                    tcp_mapper_[ntohs(tcp_header->th_sport)] =
++                    tcp_mapper_[{ip_header->ip_src, ip_header->ip_dst, ntohs(tcp_header->th_sport), proxy_lookup.port}] =
+                         tcp_mapper_entry{std::chrono::steady_clock::now(),
+                             net::ip_endpoint(net::ip_address_v4(ip_header->ip_dst),
+                                 ntohs(tcp_header->th_dport))
+@@ -3677,7 +3684,8 @@ namespace proxy
+             {
+                 if (dns.decision.action == dns_route_action::defer)
+                     return std::nullopt;
+-                return handle_dns_tcp<net::ip_address_v6>(buffer, dns, net::ip_address_v6{ ip_header->ip6_dst },
++                return handle_dns_tcp<net::ip_address_v6>(buffer, dns, net::ip_address_v6{ ip_header->ip6_src },
++                    net::ip_address_v6{ ip_header->ip6_dst },
+                     ntohs(tcp_header->th_sport), ntohs(tcp_header->th_dport), tcp_header->th_flags);
+             }
+ 
+@@ -3713,7 +3721,7 @@ namespace proxy
+                 if ((tcp_header->th_flags & (TH_SYN | TH_ACK)) == TH_SYN)
+                 {
+                     std::scoped_lock lock(tcp_mapper_v6_lock_);
+-                    tcp_mapper_v6_[ntohs(tcp_header->th_sport)] =
++                    tcp_mapper_v6_[{ip_header->ip6_src, ip_header->ip6_dst, ntohs(tcp_header->th_sport), proxy_lookup.port}] =
+                         tcp_mapper_entry_v6{
+                             std::chrono::steady_clock::now(),
+                             net::ip_endpoint(net::ip_address_v6(ip_header->ip6_dst),
+@@ -4298,26 +4306,23 @@ namespace proxy
+          */
+         void update_network_configuration()
+         {
++            std::unique_lock lock(adapters_to_filter_lock_);
+             const auto ndis_adapters = packet_filter_->get_interface_list();
+             bool enumeration_succeeded = false;
+             const auto configured_interfaces =
+                 iphelper::network_adapter_info::get_external_network_connections(&enumeration_succeeded);
+-
+-            // Fail SAFE, not open. An empty result is ambiguous: it can mean "no external
+-            // adapters" OR that enumeration failed (transient API/allocation error, e.g. under
+-            // memory pressure during a network-change storm). If we cannot trust the list, do
+-            // NOT rebuild the filter set from it: an empty set would unfilter every interface
+-            // and send all matched applications' traffic direct, bypassing the proxy. Keep the
+-            // current filter state and let the next change notification retry.
+             if (!enumeration_succeeded)
+-            {
+-                NETLIB_LOG(log_level::warning,
+-                    "update_network_configuration: network adapter enumeration failed; "
+-                    "preserving current filter state to avoid a proxy-bypass.");
+-                return;
+-            }
++                NETLIB_LOG(log_level::warning, "Adapter MTUs unavailable; releasing capture until the next update.");
+ 
+             std::unordered_set<std::string> adapters_to_filter;
++            std::unordered_set<std::string> ineligible_adapters;
++            const auto record = [&](const auto& adapter, const auto& ndis_adapter)
++            {
++                auto& entries = enumeration_succeeded && flowdesk::eligible_adapter(
++                    adapter.is_hardware_interface(), adapter.get_mtu())
++                    ? adapters_to_filter : ineligible_adapters;
++                entries.insert(ndis_adapter.get_internal_name());
++            };
+ 
+             for (const auto& adapter : configured_interfaces)
+             {
+@@ -4329,7 +4334,7 @@ namespace proxy
+                             return ndis_adapter.get_internal_name().find(adapter.get_adapter_name()) != std::string::npos;
+                         }); it != ndis_adapters.end())
+                     {
+-                        adapters_to_filter.insert(it->get_internal_name());
++                        record(adapter, *it);
+                     }
+                 }
+                 else
+@@ -4348,36 +4353,21 @@ namespace proxy
+                             return false;
+                         }); it != ndis_adapters.end())
+                     {
+-                        adapters_to_filter.insert(it->get_internal_name());
++                        record(adapter, *it);
+                     }
+                 }
+             }
+ 
+-            // Serialize compare -> reprogram driver -> store as ONE atomic critical section.
+-            // This function is reentrant: it runs from start() and from the NotifyIpInterfaceChange
+-            // system-thread callback. Splitting the "did it change?" check from the driver
+-            // reprogramming and the stored-set update lets two concurrent runs both pass the check,
+-            // both drive filter/unfilter, and race their stores -- leaving adapters_to_filter_ out
+-            // of sync with the actual NDIS filter state. Hold the exclusive lock across the whole
+-            // decision so the stored set always reflects the last programming applied to the driver.
+-            std::unique_lock lock(adapters_to_filter_lock_);
+-
+-            if (adapters_to_filter_ == adapters_to_filter)
+-                return;
+-
+-            for (const auto& adapter : ndis_adapters)
+-            {
+-                if (const auto& internal_name = adapter.get_internal_name(); adapters_to_filter.contains(internal_name))
+-                {
+-                    packet_filter_->filter_network_adapter(internal_name);
+-                    NETLIB_LOG(log_level::debug, "Filtering network interface: {}", adapter.get_friendly_name());
+-                }
+-                else
+-                {
+-                    packet_filter_->unfilter_network_adapter(internal_name);
+-                    NETLIB_LOG(log_level::debug, "Unfiltering network interface: {}", adapter.get_friendly_name());
+-                }
+-            }
++            // Several PPP interfaces may share the same NDIS device. One unsafe
++            // member disqualifies that entire device. Release stale devices first.
++            for (const auto& name : ineligible_adapters)
++                adapters_to_filter.erase(name);
++            for (const auto& name : adapters_to_filter_)
++                if (!adapters_to_filter.contains(name))
++                    packet_filter_->unfilter_network_adapter(name);
++            for (const auto& name : adapters_to_filter)
++                if (!adapters_to_filter_.contains(name))
++                    packet_filter_->filter_network_adapter(name);
+ 
+             adapters_to_filter_ = std::move(adapters_to_filter);
+         }
+diff --git a/netlib/src/proxy/tcp_proxy_server.h b/netlib/src/proxy/tcp_proxy_server.h
+index 9fef2d1..8f339a1 100644
+--- a/netlib/src/proxy/tcp_proxy_server.h
++++ b/netlib/src/proxy/tcp_proxy_server.h
+@@ -3,6 +3,7 @@
+ #include <condition_variable>
+ #include <deque>
+ #include <utility>
++#include "flowdesk_capture_policy.h"
+ 
+ namespace proxy
+ {
+@@ -89,7 +90,7 @@ namespace proxy
+          * remote port, and a unique pointer to the negotiation context for the session.
+          */
+         using query_remote_peer_t = std::tuple<address_type_t, uint16_t, std::unique_ptr<negotiate_context_t>>(
+-            address_type_t, uint16_t);
++            address_type_t, uint16_t, address_type_t, uint16_t);
+ 
+     private:
+         /**
+@@ -256,6 +257,7 @@ namespace proxy
+          * @brief The TCP port number on which the proxy server listens for incoming connections.
+          */
+         uint16_t proxy_port_;
++        bool flowdesk_listener_;
+ 
+         /**
+         * @brief Atomic flag indicating whether the server is shutting down or has terminated.
+@@ -283,11 +285,12 @@ namespace proxy
+         tcp_proxy_server(const uint16_t proxy_port, netlib::winsys::io_completion_port& completion_port,
+             const std::function<query_remote_peer_t>& query_remote_peer_fn,
+             const log_level log_level = log_level::error,
+-            std::shared_ptr<std::ostream> log_stream = nullptr)
++            std::shared_ptr<std::ostream> log_stream = nullptr, bool flowdesk_listener = false)
+             : logger(log_level, std::move(log_stream)),
+             completion_port_(completion_port),
+             query_remote_peer_(query_remote_peer_fn),
+-            proxy_port_(proxy_port)
++            proxy_port_(proxy_port),
++            flowdesk_listener_(flowdesk_listener)
+         {
+             if (!create_server_socket())
+             {
+@@ -860,7 +863,23 @@ namespace proxy
+ 
+                 if (query_remote_peer_)
+                 {
+-                    return query_remote_peer_(accepted_peer_address, accepted_peer_port);
++                    SOCKADDR_STORAGE local{};
++                    int local_length = sizeof(local);
++                    if (getsockname(accepted, reinterpret_cast<sockaddr*>(&local), &local_length) != 0
++                        || local.ss_family != address_type_t::af_type)
++                        return std::make_tuple(address_type_t{}, 0, nullptr);
++                    if constexpr (address_type_t::af_type == AF_INET)
++                    {
++                        const auto& endpoint = *reinterpret_cast<sockaddr_in*>(&local);
++                        return query_remote_peer_(accepted_peer_address, accepted_peer_port,
++                            address_type_t(endpoint.sin_addr), ntohs(endpoint.sin_port));
++                    }
++                    else
++                    {
++                        const auto& endpoint = *reinterpret_cast<sockaddr_in6*>(&local);
++                        return query_remote_peer_(accepted_peer_address, accepted_peer_port,
++                            address_type_t(endpoint.sin6_addr), ntohs(endpoint.sin6_port));
++                    }
+                 }
+             }
+             else
+@@ -886,83 +905,54 @@ namespace proxy
+          */
+         bool create_server_socket()
+         {
+-            server_socket_ = WSASocket(address_type_t::af_type, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+-                WSA_FLAG_OVERLAPPED);
+-
+-            if (server_socket_ == static_cast<SOCKET>(INVALID_SOCKET))
+-            {
+-                return false;
+-            }
+-
+-            if constexpr (address_type_t::af_type == AF_INET)
++            return flowdesk::select_listener(flowdesk_listener_, proxy_port_, [this](const uint16_t port)
+             {
+-                sockaddr_in service{};
+-                service.sin_family = address_type_t::af_type;
+-                service.sin_addr.s_addr = INADDR_ANY;
+-                service.sin_port = htons(proxy_port_);
+-
+-                if (const auto status = bind(server_socket_, reinterpret_cast<SOCKADDR*>(&service), sizeof(service));
+-                    status == SOCKET_ERROR)
+-                {
++                using result = flowdesk::bind_result;
++                server_socket_ = WSASocket(address_type_t::af_type, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
++                                           WSA_FLAG_OVERLAPPED);
++                if (server_socket_ == INVALID_SOCKET)
++                    return result::failed;
++                const auto discard = [&] (const result status) {
+                     closesocket(server_socket_);
+                     server_socket_ = INVALID_SOCKET;
+-                    return false;
++                    return status;
++                };
++                if (flowdesk_listener_)
++                {
++                    const BOOL exclusive = TRUE;
++                    if (setsockopt(server_socket_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
++                                   reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR)
++                        return discard(result::failed);
+                 }
+-
+-                if (proxy_port_ == 0)
++                using socket_address = std::conditional_t<address_type_t::af_type == AF_INET, sockaddr_in, sockaddr_in6>;
++                socket_address endpoint{};
++                if constexpr (address_type_t::af_type == AF_INET)
+                 {
+-                    int name_length = sizeof(service);
+-                    if (0 == getsockname(server_socket_, reinterpret_cast<SOCKADDR*>(&service), &name_length))
+-                    {
+-                        proxy_port_ = ntohs(service.sin_port);
+-                    }
+-                    else
+-                    {
+-                        closesocket(server_socket_);
+-                        server_socket_ = INVALID_SOCKET;
+-                        return false;
+-                    }
++                    endpoint.sin_family = AF_INET;
++                    endpoint.sin_port = htons(port);
+                 }
+-            }
+-            else
+-            {
+-                sockaddr_in6 service{};
+-                service.sin6_family = address_type_t::af_type;
+-                service.sin6_addr = in6addr_any;
+-                service.sin6_port = htons(proxy_port_);
+-
+-                if (const auto status = bind(server_socket_, reinterpret_cast<SOCKADDR*>(&service), sizeof(service));
+-                    status == SOCKET_ERROR)
++                else
+                 {
+-                    closesocket(server_socket_);
+-                    server_socket_ = INVALID_SOCKET;
+-                    return false;
++                    endpoint.sin6_family = AF_INET6;
++                    endpoint.sin6_port = htons(port);
+                 }
+-
+-                if (proxy_port_ == 0)
++                auto* raw = reinterpret_cast<sockaddr*>(&endpoint);
++                if (bind(server_socket_, raw, sizeof(endpoint)) == SOCKET_ERROR)
+                 {
+-                    int name_length = sizeof(service);
+-                    if (0 == getsockname(server_socket_, reinterpret_cast<SOCKADDR*>(&service), &name_length))
+-                    {
+-                        proxy_port_ = ntohs(service.sin6_port);
+-                    }
+-                    else
+-                    {
+-                        closesocket(server_socket_);
+-                        server_socket_ = INVALID_SOCKET;
+-                        return false;
+-                    }
++                    const auto err = WSAGetLastError();
++                    return discard(err == WSAEADDRINUSE || err == WSAEACCES ? result::occupied : result::failed);
+                 }
+-            }
+-
+-            if (const auto status = listen(server_socket_, SOMAXCONN); status == SOCKET_ERROR)
+-            {
+-                closesocket(server_socket_);
+-                server_socket_ = INVALID_SOCKET;
+-                return false;
+-            }
+-
+-            return true;
++                if (listen(server_socket_, SOMAXCONN) == SOCKET_ERROR)
++                    return discard(result::failed);
++                int length = sizeof(endpoint);
++                if (getsockname(server_socket_, raw, &length) == SOCKET_ERROR)
++                    return discard(result::failed);
++                if constexpr (address_type_t::af_type == AF_INET)
++                    proxy_port_ = ntohs(endpoint.sin_port);
++                else
++                    proxy_port_ = ntohs(endpoint.sin6_port);
++                return result::bound;
++            });
+         }
+ 
+         /**
+diff --git a/socksify/Socksifier.h b/socksify/Socksifier.h
+index 7a10f0a..7f41158 100644
+--- a/socksify/Socksifier.h
++++ b/socksify/Socksifier.h
+@@ -229,6 +229,8 @@ namespace Socksifier
+         Socksifier(LogLevel log_level, bool bypassUnresolvedProcesses);
+ 
+     public:
++        literal int FlowDeskRoutingAbi = 1;
++
+         /// <summary>
+         /// Finalizer for releasing unmanaged resources.
+         /// </summary>
+diff --git a/socksify/socksify_unmanaged.cpp b/socksify/socksify_unmanaged.cpp
+index db653dc..7215cc7 100644
+--- a/socksify/socksify_unmanaged.cpp
++++ b/socksify/socksify_unmanaged.cpp
+@@ -1,5 +1,44 @@
+ #include "unmanaged.h"
+ 
++// Checkable from PE exports before starting a router or opening any driver.
++extern "C" __declspec(dllexport) unsigned long __cdecl FlowDeskCapturePolicyAbi() noexcept
++{
++    return 1UL;
++}
++
++// Plain CNdisApi only opens/closes its own handle. Unlike the routing object,
++// it does not change the global static table, adapter modes or driver caches.
++extern "C" __declspec(dllexport) unsigned long __cdecl FlowDeskCheckFilterAvailability() noexcept
++{
++    try
++    {
++        CNdisApi driver;
++        DWORD rules{};
++        TCP_AdapterList adapters{};
++        if (!driver.IsDriverLoaded() || !driver.GetPacketFilterTableSize(&rules))
++            return 1;
++        if (rules)
++            return 2;
++        if (!driver.GetTcpipBoundAdaptersInfo(&adapters) || !adapters.m_nAdapterCount
++            || adapters.m_nAdapterCount > ADAPTER_LIST_SIZE)
++            return 1;
++        for (DWORD i = 0; i < adapters.m_nAdapterCount; ++i)
++        {
++            ADAPTER_MODE mode{};
++            mode.hAdapterHandle = adapters.m_nAdapterHandle[i];
++            if (!driver.GetAdapterMode(&mode))
++                return 1;
++            if (mode.dwFlags)
++                return 3;
++        }
++        return 0;
++    }
++    catch (...)
++    {
++        return 1;
++    }
++}
++
+ /**
+  * @brief Platform-specific mutex implementation for thread safety.
+  */
+@@ -130,6 +169,8 @@ socksify_unmanaged::socksify_unmanaged(const log_level_mx log_level,
+         }
+     }
+ 
++    if (FlowDeskCheckFilterAvailability() != 0)
++        throw std::runtime_error("The packet filter is busy or its status cannot be established.");
+     proxy_ = std::make_unique<proxy::socks_local_router>(
+         um_log_level,
+         logger::get_instance()->get_log_stream(),

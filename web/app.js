@@ -569,10 +569,15 @@
   function renderAll() {renderHeader();renderLibrary();renderGraph();renderInspector();renderActivity();renderEvidence();renderRuntime();renderCatalog();}
 
   function switchWorkspace(name) {
-    state.workspace=['routing','guide'].includes(name)?name:'catalog';$('.workbench').classList.toggle('catalog-active',state.workspace==='catalog');$('.workbench').classList.toggle('guide-active',state.workspace==='guide');
+    state.workspace=['routing','guide','process'].includes(name)?name:'catalog';$('.workbench').classList.toggle('catalog-active',state.workspace==='catalog');$('.workbench').classList.toggle('guide-active',state.workspace==='guide');
+    const processActive=state.workspace==='process';
+    $('.workbench').classList.toggle('process-active',processActive);
+    $('#process-workspace').hidden=!processActive;
     $$('[data-workspace]').forEach(button=>button.setAttribute('aria-selected',String(button.dataset.workspace===state.workspace)));
     $('#catalog-workspace').hidden=state.workspace!=='catalog';$('#routing-workspace').hidden=state.workspace!=='routing';$('#guide-workspace').hidden=state.workspace!=='guide';
-    if(state.workspace==='routing')requestAnimationFrame(()=>{renderGraph();fit();});else{renderCatalog();refreshCatalog();}
+    if(state.workspace==='routing')requestAnimationFrame(()=>{renderGraph();fit();});else if(!processActive){renderCatalog();refreshCatalog();}
+    window.FlowDeskProcessRules?.setActive(processActive,api);
+    if(processActive&&!window.FlowDeskProcessRules){$('#process-error').hidden=false;$('#process-error').textContent='进程分流界面未能加载，请刷新工作台。';}
     renderWorkspaceStatus();
     document.dispatchEvent(new CustomEvent('flowdesk:workspace',{detail:{name:state.workspace}}));
     $('.workbench').classList.toggle('app-flow-active',state.workspace==='routing'&&state.appMode);

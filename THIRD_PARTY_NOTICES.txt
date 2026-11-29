@@ -1,5 +1,12 @@
 FlowDesk Windows binary - third-party notices
 The application bundles unmodified CPython 3.13.1, OpenSSL 3.0.15, and the PyInstaller 6.22.3 bootloader/runtime.
+The optional Windows TCP routing helper uses a modified ProxiFyre 2.7.0
+socksify.dll (GNU AGPL v3), the ndisapi user-mode SDK (MIT), Microsoft GSL
+(MIT) and Boost (Boost Software License 1.0). Licenses, upstream revisions,
+the patch and build instructions are under native/vendor. The accompanying
+FlowDesk-socksify-2.7.0-source.zip contains the corresponding source.
+The Windows Packet Filter kernel driver is downloaded separately from its
+publisher after the user chooses to install process routing.
 These notices apply to those third-party components, not a new license for the application source.
 
 CPython: https://www.python.org/downloads/release/python-3131/

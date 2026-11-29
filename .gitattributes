@@ -1,0 +1,4 @@
+# Git applies this patch to the upstream index during Windows builds.
+native/vendor/*.patch text eol=lf
+# The installed helper records the SHA-256 of this source file.
+native/FlowDeskBridge.cs text eol=lf

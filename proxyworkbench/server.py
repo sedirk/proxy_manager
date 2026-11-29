@@ -11,6 +11,10 @@ from . import __version__
 from .service import Service
 from . import probes
 
+ASSETS = {'index.html': 'text/html', 'app.js': 'text/javascript', 'routing-view.js': 'text/javascript',
+          'guide.js': 'text/javascript', 'guide.css': 'text/css', 'styles.css': 'text/css',
+          'process-rules.js': 'text/javascript', 'process-rules.css': 'text/css'}
+
 
 class ControlServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -68,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Sec-Fetch-Site') == 'cross-site':
             self.reply(403, {'error': '禁止跨站访问'})
             return False
-        public = self.command == 'GET' and path in ('/', '/index.html', '/app.js', '/routing-view.js', '/guide.js', '/guide.css', '/styles.css', '/api/session', '/api/health')
+        public = self.command == 'GET' and (path in ('/', '/api/session', '/api/health') or path[1:] in ASSETS and path.startswith('/'))
         if not public and not hmac.compare_digest(self.headers.get('X-Session-Token', ''), self.server.token):
             self.reply(403, {'error': '会话已失效，请重新打开页面'})
             return False
@@ -92,9 +96,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(429, {'error': '本机服务繁忙，请稍后重试'})
             return
         try:
-            if self.command == 'GET' and path in ('/', '/index.html', '/styles.css', '/app.js', '/routing-view.js', '/guide.js', '/guide.css'):
+            if self.command == 'GET' and (path == '/' or path[1:] in ASSETS and path.startswith('/')):
                 filename = 'index.html' if path == '/' else path[1:]
-                mime = {'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8', 'routing-view.js': 'text/javascript; charset=utf-8', 'guide.js': 'text/javascript; charset=utf-8', 'guide.css': 'text/css; charset=utf-8', 'styles.css': 'text/css; charset=utf-8'}[filename]
+                mime = ASSETS[filename] + '; charset=utf-8'
                 self.reply(200, (self.server.root / 'web' / filename).read_bytes(), mime)
                 return
             value = {}
@@ -122,6 +126,21 @@ class Handler(BaseHTTPRequestHandler):
                 result = service.state()
             elif key == ('GET', '/api/catalog'):
                 result = service.catalog_state()
+            elif key == ('GET', '/api/process-routing'):
+                result = service.process_routing.state()
+            elif key == ('PUT', '/api/process-routing'):
+                result = service.process_routing.save(value.get('profile'), value.get('expected_profile'))
+            elif key == ('POST', '/api/process-routing/import'):
+                from .process_rules import import_ppx
+                result = import_ppx(value.get('xml'))
+            elif key == ('POST', '/api/process-routing/start'):
+                result = service.process_routing.start(value.get('expected_profile'))
+            elif key == ('POST', '/api/process-routing/stop'):
+                result = service.process_routing.stop()
+            elif key == ('POST', '/api/process-routing/install'):
+                result = service.process_routing.install()
+            elif key == ('POST', '/api/process-routing/autostart'):
+                result = service.process_routing.autostart(value.get('enabled'), value.get('expected_profile'))
             elif key == ('GET', '/api/troubleshoot'):
                 result = service.guide_state()
             elif key == ('GET', '/api/app-routes'):

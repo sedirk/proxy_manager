@@ -7,7 +7,9 @@
   <title>流向 · 本机代理工作台</title>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="guide.css">
+  <link rel="stylesheet" href="process-rules.css">
   <script src="routing-view.js" defer></script>
+  <script src="process-rules.js" defer></script>
   <script src="app.js" defer></script>
   <script src="guide.js" defer></script>
 </head>
@@ -40,7 +42,62 @@
       <div class="header-actions"><span id="service-status" class="service-status"><i></i>连接本机服务…</span><button id="discover-button" class="button button-quiet"><svg><use href="#i-scan"/></svg>自动检测</button><button id="shutdown-button" class="text-button" title="关闭网页不会退出后台。退出服务会先恢复本工具系统接入并停止中继。">退出后台</button><button id="help-button" class="icon-button" aria-label="使用与能力边界"><svg><use href="#i-info"/></svg></button></div>
     </header>
 
-    <nav class="workspace-tabs" aria-label="工作区视图" role="tablist"><button id="workspace-routing-tab" role="tab" aria-selected="true" aria-controls="routing-workspace" data-workspace="routing"><svg><use href="#i-flow"/></svg>路由设计</button><button id="workspace-catalog-tab" role="tab" aria-selected="false" aria-controls="catalog-workspace" data-workspace="catalog"><svg><use href="#i-search"/></svg>应用与设置</button><button id="workspace-guide-tab" role="tab" aria-selected="false" aria-controls="guide-workspace" data-workspace="guide" hidden>连接诊断</button><span>选择软件，按步骤检查、应用并验证连接</span></nav>
+    <nav class="workspace-tabs" aria-label="工作区视图" role="tablist">
+      <button id="workspace-routing-tab" role="tab" aria-selected="true" aria-controls="routing-workspace" data-workspace="routing"><svg><use href="#i-flow"/></svg>路由设计</button>
+      <button id="workspace-process-tab" role="tab" aria-selected="false" aria-controls="process-workspace" data-workspace="process"><svg><use href="#i-arrow"/></svg>进程分流</button>
+      <button id="workspace-catalog-tab" role="tab" aria-selected="false" aria-controls="catalog-workspace" data-workspace="catalog"><svg><use href="#i-search"/></svg>应用与设置</button>
+      <button id="workspace-guide-tab" role="tab" aria-selected="false" aria-controls="guide-workspace" data-workspace="guide" hidden>连接诊断</button>
+      <span>选择软件，按步骤检查、应用并验证连接</span>
+    </nav>
+
+    <section id="process-workspace" role="tabpanel" aria-labelledby="workspace-process-tab" hidden>
+      <div class="process-page">
+        <header class="process-heading">
+          <div><h1>进程分流</h1><p>按程序、目标地址和端口，为新的 TCP 连接选择出口。</p></div>
+          <button id="process-import" class="button button-outline"><svg aria-hidden="true"><use href="#i-import"/></svg>导入 Proxifier 规则</button>
+          <input id="process-file" type="file" accept=".ppx,application/xml,text/xml" hidden>
+        </header>
+        <div class="process-control">
+          <div><strong id="process-engine">正在读取引擎状态…</strong><p id="process-engine-message"></p>
+            <label class="process-autostart"><input id="process-autostart" type="checkbox" disabled>登录 Windows 后自动启动分流</label></div>
+          <div class="process-actions">
+            <button id="process-install" class="button button-outline" hidden title="安装 Windows Packet Filter 驱动，Windows 可能要求管理员确认">安装进程分流组件</button>
+            <button id="process-save" class="button button-outline" disabled>保存规则</button>
+            <button id="process-start" class="button button-primary" disabled>启动分流</button>
+            <button id="process-stop" class="button button-quiet" disabled>停止分流</button>
+          </div>
+        </div>
+        <div class="process-feedback">
+          <span id="process-draft-state" role="status"></span>
+          <button id="process-discard" class="text-button" hidden>恢复已保存规则</button>
+        </div>
+        <p id="process-error" class="notice danger" role="alert" hidden></p>
+
+        <section class="process-panel" aria-labelledby="process-rules-heading">
+          <header><div><h2 id="process-rules-heading">分流规则</h2><p>从上到下，采用第一条匹配的规则。</p></div><button id="process-add-rule" class="button button-outline" disabled><svg aria-hidden="true"><use href="#i-plus"/></svg>添加规则</button></header>
+          <table class="process-table process-rules-table" aria-labelledby="process-rules-heading">
+            <thead><tr><th scope="col">顺序 / 规则</th><th scope="col">程序</th><th scope="col">目标地址</th><th scope="col">端口</th><th scope="col">动作</th><th scope="col">管理</th></tr></thead>
+            <tbody id="process-rule-rows"></tbody>
+            <tfoot><tr><th scope="row">其余连接</th><td colspan="4">没有命中上方规则时</td><td>直连</td></tr></tfoot>
+          </table>
+        </section>
+
+        <section class="process-panel" aria-labelledby="process-proxies-heading">
+          <header><div><h2 id="process-proxies-heading">代理服务器</h2></div><button id="process-add-proxy" class="button button-outline" disabled><svg aria-hidden="true"><use href="#i-plus"/></svg>添加代理</button></header>
+          <div id="process-proxies" class="process-proxies"></div>
+        </section>
+
+        <section class="process-panel" aria-labelledby="process-log-heading">
+          <header><div><h2 id="process-log-heading">连接记录</h2><p id="process-observed">打开此页时自动刷新。</p></div><div class="process-actions">
+            <label id="process-log-mode-label" hidden>显示 <select id="process-log-mode" aria-label="连接记录的范围"><option value="events">最近事件</option><option value="connections">当前连接</option></select></label>
+            <button id="process-refresh" class="button button-quiet"><svg aria-hidden="true"><use href="#i-scan"/></svg>刷新状态</button></div></header>
+          <table class="process-table process-events-table" aria-labelledby="process-log-heading">
+            <thead><tr><th scope="col">时间</th><th scope="col">程序</th><th scope="col">目标</th><th scope="col">命中规则</th><th scope="col">出口 / 动作</th><th scope="col">状态</th></tr></thead>
+            <tbody id="process-events"></tbody>
+          </table>
+        </section>
+      </div>
+    </section>
 
     <section id="guide-workspace" class="guide-workspace" role="tabpanel" aria-labelledby="workspace-guide-tab" hidden>
       <div class="guide-heading"><div><p class="eyebrow">一步步找到可用的连接方式</p><h1>哪个软件连不上？</h1><p>选软件、粘贴报错或失败地址，工作台帮你比较连接方式，再给出下一步。</p></div><button id="guide-rescan" class="button button-outline">重新识别网络工具</button></div>
@@ -103,6 +160,42 @@
   </div>
 
   <input id="import-file" type="file" accept="application/json,.json" hidden>
+  <dialog id="process-rule-dialog" class="modal process-dialog" aria-labelledby="process-rule-title">
+    <form id="process-rule-form">
+      <div class="modal-heading"><h2 id="process-rule-title">添加规则</h2><button type="button" class="icon-button" data-process-close aria-label="关闭规则编辑"><svg><use href="#i-close"/></svg></button></div>
+      <div class="modal-content process-fields">
+        <label>规则名称<input id="process-rule-name" required maxlength="120" autocomplete="off" placeholder="云端执行器"></label>
+        <label>程序<textarea id="process-rule-apps" rows="2" spellcheck="false" placeholder="C:\Apps\工具\*\client.exe"></textarea></label>
+        <button id="process-rule-pick" type="button" class="button button-outline">浏览程序文件…</button>
+        <label>目标域名或 IP<textarea id="process-rule-hosts" rows="2" spellcheck="false" placeholder="cloud.example.com"></textarea></label>
+        <label>目标端口<input id="process-rule-ports" autocomplete="off" placeholder="443；8000-8010"></label>
+        <p>程序可填文件名或完整路径。三栏同时匹配，每栏可用换行或分号分隔多项。目标或端口留空表示任意。</p>
+        <label>连接动作<select id="process-rule-action"><option value="direct">直连</option><option value="proxy">通过代理</option><option value="block">阻止连接</option></select></label>
+        <label id="process-rule-proxy-label" hidden>代理服务器<select id="process-rule-proxy"></select></label>
+        <label class="process-check"><input id="process-rule-enabled" type="checkbox" checked>启用此规则</label>
+        <p id="process-rule-error" role="alert" class="notice danger" hidden></p>
+      </div>
+      <div class="modal-actions"><button type="button" id="process-rule-remove" class="text-button" hidden>删除规则</button><button type="button" class="button button-quiet" data-process-close>取消</button><button type="submit" class="button button-primary">加入草稿</button></div>
+    </form>
+  </dialog>
+  <dialog id="process-proxy-dialog" class="modal process-dialog" aria-labelledby="process-proxy-title">
+    <form id="process-proxy-form">
+      <div class="modal-heading"><h2 id="process-proxy-title">添加代理</h2><button type="button" class="icon-button" data-process-close aria-label="关闭代理编辑"><svg><use href="#i-close"/></svg></button></div>
+      <div class="modal-content process-fields">
+        <label>代理名称<input id="process-proxy-name" required maxlength="120" autocomplete="off" placeholder="本机代理"></label>
+        <label>协议<select id="process-proxy-type"><option value="http">HTTP CONNECT</option><option value="socks5">SOCKS5</option></select></label>
+        <label>主机地址<input id="process-proxy-host" required spellcheck="false" autocomplete="off" placeholder="127.0.0.1"></label>
+        <label>端口<input id="process-proxy-port" type="number" required min="1" max="65535" step="1" inputmode="numeric"></label>
+        <p id="process-proxy-error" role="alert" class="notice danger" hidden></p>
+      </div>
+      <div class="modal-actions"><button type="button" id="process-proxy-remove" class="text-button" hidden>删除代理</button><button type="button" class="button button-quiet" data-process-close>取消</button><button type="submit" class="button button-primary">加入草稿</button></div>
+    </form>
+  </dialog>
+  <dialog id="process-import-dialog" class="modal process-dialog" aria-labelledby="process-import-title">
+    <div class="modal-heading"><h2 id="process-import-title">核对导入内容</h2><button type="button" class="icon-button" data-process-close aria-label="关闭导入预览"><svg><use href="#i-close"/></svg></button></div>
+    <div class="modal-content"><p id="process-import-result"></p><ul id="process-import-warnings" class="process-warnings"></ul><div id="process-import-summary"></div></div>
+    <div class="modal-actions"><button type="button" class="button button-quiet" data-process-close>返回</button><button type="button" id="process-import-use" class="button button-primary" disabled>替换当前草稿</button></div>
+  </dialog>
   <dialog id="catalog-add-dialog" class="modal catalog-add-dialog"><div class="modal-heading"><div><span class="section-kicker">LOCAL APPLICATION</span><h2>添加本机软件</h2></div><button class="icon-button" data-close-dialog aria-label="关闭添加软件"><svg><use href="#i-close"/></svg></button></div><form id="catalog-add-form"><div class="modal-content"><p class="catalog-add-description">登记程序位置，便于查看代理设置和日志。添加时不会启动程序或修改网络。</p><label class="field" for="catalog-add-executable"><span>程序路径</span></label><div class="catalog-executable-row"><input id="catalog-add-executable" name="executable" type="text" spellcheck="false" autocomplete="off" placeholder="C:\Program Files\应用\应用.exe" required><button id="catalog-pick-executable" type="button" class="button button-outline">浏览…</button></div><label class="field catalog-add-name"><span>显示名称 · 可选</span><input id="catalog-add-name" name="name" type="text" maxlength="100" autocomplete="off" placeholder="留空时使用程序名称"></label><div id="catalog-add-error" class="notice danger" role="alert" hidden></div><p id="catalog-add-status" class="field-note" role="status">可直接粘贴绝对 .exe 路径，也可以浏览选择。</p></div><div class="modal-actions"><button type="button" class="button button-quiet" data-close-dialog>取消</button><button id="catalog-add-submit" type="submit" class="button button-primary">添加到清单</button></div></form></dialog>
   <dialog id="catalog-log-dialog" class="modal catalog-log-dialog"><div class="modal-heading"><div><span class="section-kicker">LOCAL LOG</span><h2 id="catalog-log-title">日志尾部</h2></div><button class="icon-button" data-close-dialog aria-label="关闭日志"><svg><use href="#i-close"/></svg></button></div><div class="modal-content"><p id="catalog-log-notice" class="field-note"></p><pre id="catalog-log-content" class="catalog-log-content"></pre></div><div class="modal-actions"><button class="button button-quiet" data-close-dialog>关闭</button></div></dialog>
   <dialog id="catalog-profile-dialog" class="modal catalog-log-dialog"><div class="modal-heading"><div><span class="section-kicker">NEW PROCESS PROFILE</span><h2>预览独立启动脚本</h2></div><button class="icon-button" data-close-dialog aria-label="关闭启动脚本预览"><svg><use href="#i-close"/></svg></button></div><div class="modal-content"><div id="catalog-profile-notice" class="notice"></div><pre id="catalog-profile-content" class="catalog-log-content"></pre></div><div class="modal-actions"><button class="button button-quiet" data-close-dialog>返回</button><button id="catalog-profile-download" class="button button-primary"><svg><use href="#i-export"/></svg>下载脚本，不执行</button></div></dialog>

@@ -231,6 +231,21 @@ def main():
             state = api('/api/state')
             assert state['version'] == __version__
             assert not state['runtime']['running'] and state['system']['phase'] == 'detached'
+            # Exercise the frozen editor, API and persistence without applying
+            # a rule, requesting elevation or opening the packet filter.
+            routing_api = '/api/process-routing'
+            initial = api(routing_api)
+            assert not initial['engine']['running']
+            for asset in ('process-rules.js', 'process-rules.css'):
+                with opener.open(url + '/' + asset, timeout=3) as response:
+                    assert response.status == 200 and len(response.read()) > 100
+            draft = {'proxies': [], 'default_action': 'direct', 'rules': [
+                {'id': 'isolated', 'name': '演示程序', 'enabled': True, 'action': 'block',
+                 'applications': ['FlowDeskSmokeFixture.exe'], 'hosts': ['fixture.invalid'], 'ports': ['443']}]}
+            saved = api(routing_api, {'expected_profile': initial['profile'], 'profile': draft}, 'PUT')
+            assert saved['profile']['rules'][0]['name'] == '演示程序' and not saved['engine']['running']
+            rejected = api(routing_api + '/import', {'xml': '<unknown/>'})
+            assert not rejected['complete'] and rejected['profile'] is None
             catalog = api('/api/catalog')
             assert catalog['schema_version'] == 1 and isinstance(catalog['apps'], list)
             assert any(app['id'] == 'flowdesk' and app['protected'] for app in catalog['apps'])
@@ -322,6 +337,9 @@ def main():
             _, url = wait_ready(process, local, opener)
             token = api('/api/session')['token']
             assert api('/api/state')['plan']['name'] == plan['name']
+            routing_after_restart = api(routing_api)
+            assert routing_after_restart['profile'] == saved['profile'] and not routing_after_restart['engine']['running']
+            report['process_rule_editor'] = {'assets': True, 'save_and_restart': True, 'invalid_import_rejected': True}
             report['persistent_state_survives_restart'] = True
             persisted = api('/api/catalog')
             assert any(app.get('manual_id') == manual_id for app in persisted['apps'])

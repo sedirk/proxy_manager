@@ -22,6 +22,7 @@ def main(argv=None):
     parser.add_argument('--data-root', help='自定义持久数据根目录；数据保存在其 .local 子目录')
     parser.add_argument('--guardian', nargs=2, metavar=('JOURNAL', 'LEASE_ID'), help=argparse.SUPPRESS)
     parser.add_argument('--launch-app', metavar='SAVED_KEY', help='使用已保存的应用连接设置启动')
+    parser.add_argument('--process-routing-login', action='store_true', help='登录时恢复已启用的进程分流')
     args = parser.parse_args(argv)
     if args.guardian:
         from proxyworkbench.guardian import watch
@@ -80,6 +81,10 @@ def main(argv=None):
         # Another program owns the old port; never stop it or bind on the LAN.
         server = ControlServer(('127.0.0.1', 0), root, discover=not args.no_discovery, assets=asset_root())
     atomic_json(local / 'server.json', {'pid': os.getpid(), 'port': server.server_port, 'instance_id': server.instance_id})
+    # The HKCU entry is opt-in and tied to this installation and data directory.
+    # Ordinary starts also resume it, covering a simultaneous launch at sign-in.
+    if args.process_routing_login or not args.no_discovery:
+        server.service.process_routing.resume_login()
     url = f'http://127.0.0.1:{server.server_port}'
     if sys.stdout:
         print(url, flush=True)

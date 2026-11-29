@@ -2,11 +2,16 @@
 from pathlib import Path
 
 project = Path(SPECPATH)
+native_data = [
+    (str(path), str(path.parent.relative_to(project)))
+    for path in sorted((project / 'native').rglob('*'))
+    if path.is_file() and '__pycache__' not in path.parts and path.suffix.lower() != '.pyc'
+]
 a = Analysis(
     [str(project / 'run.py')],
     pathex=[str(project)],
     binaries=[],
-    datas=[(str(project / 'web'), 'web'), (str(project / 'THIRD_PARTY_NOTICES.txt'), '.')],
+    datas=[(str(project / 'web'), 'web'), (str(project / 'THIRD_PARTY_NOTICES.txt'), '.')] + native_data,
     hiddenimports=['proxyworkbench.guardian'],
     hookspath=[],
     hooksconfig={},
