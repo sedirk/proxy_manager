@@ -75,3 +75,37 @@
   .compact #focus-view{display:none}.compact .canvas-topline{left:8px;right:8px}.compact #toggle-library{font-size:10px;padding:0 6px;max-width:160px}.compact .canvas-view-actions{gap:4px}.compact #arrange-button{font-size:10px}.compact .canvas-legend{display:none}.compact .canvas-bottomline{justify-content:flex-end}.compact.library-open .library-panel{padding:14px}.compact .inspector-panel{padding:14px}
   .dock-tabs{gap:9px}.dock-tabs button{font-size:10px}.dock-tools #diagnostic-export-button{max-width:75px;overflow:hidden;text-overflow:ellipsis}.catalog-layers{grid-template-columns:repeat(2,minmax(0,1fr))}.catalog-detail-header .catalog-protected-tag{margin-left:0}.evidence-grid{grid-template-columns:minmax(0,1fr)}
 }
+
+#startup-button { white-space: nowrap; }
+.startup-dialog { width: min(450px, calc(100vw - 24px)); }
+.startup-dialog .modal-content { max-height: calc(100dvh - 180px); overflow-wrap: anywhere; }
+.startup-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
+#startup-toggle {
+  appearance: none; position: relative; flex: none; width: 42px; height: 24px; margin: 0;
+  border: 1px solid #617486; border-radius: 20px; background: #273745; cursor: pointer;
+}
+#startup-toggle::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #cad5dd;
+}
+#startup-toggle:checked { background: #215647; border-color: var(--accent); }
+#startup-toggle:checked::after { left: 21px; background: #90ead5; }
+#startup-toggle:disabled { opacity: .55; cursor: default; }
+#startup-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.startup-status { margin: 6px 0 0; font-weight: 600; }
+#startup-detail, #startup-routing, .startup-last { color: #aabfcd; line-height: 1.7; }
+#startup-routing { margin: 12px 0 0; }
+.startup-last { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.startup-last h3 { margin: 0 0 4px; color: var(--text); font-size: 12px; }
+.startup-last span { display: block; }
+@media (forced-colors: active) {
+  #startup-toggle { appearance: auto; }
+  #startup-toggle::after { display: none; }
+}
+@media (max-width: 500px) {
+  .startup-dialog .modal-heading, .startup-dialog .modal-content, .startup-dialog .modal-actions { padding: 14px 16px; }
+}
+@media (max-width: 360px) {
+  .header-actions #discover-button svg { display: none; }
+  .header-actions { gap: 2px; }
+}

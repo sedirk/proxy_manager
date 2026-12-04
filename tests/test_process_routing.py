@@ -43,10 +43,8 @@ class ControllerTests(unittest.TestCase):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
         self.router = routing.ProcessRouting(self.temp)
         self.login, self.creations, self.fail = False, [], []
-        def startup(root, change=None):
-            if change is not None:
-                self.login = change
-            return self.login
+        def set_login(enabled, *, routing):
+            self.login = enabled
         def create(*args):
             obj = FixtureCapture(*args)
             self.creations.append(obj)
@@ -54,7 +52,8 @@ class ControllerTests(unittest.TestCase):
                 obj.start = Mock(side_effect=ValueError('测试预检失败'))
             return obj
         self.install = self.enterContext(patch.object(routing, '_installation', return_value=(True, False, '')))
-        self.enterContext(patch.object(routing, '_startup', side_effect=startup))
+        self.enterContext(patch.object(routing.LoginSettings, 'set_enabled', side_effect=set_login))
+        self.enterContext(patch.object(routing.LoginSettings, 'routing_enabled', side_effect=lambda **kw: self.login))
         self.enterContext(patch.object(routing, 'NativeCapture', side_effect=create))
         self.original, self.updated = profile('Original'), profile('Updated')
         self.router.save(self.original, expected=routing.EMPTY)
@@ -330,30 +329,6 @@ class RegistryTests(unittest.TestCase):
                 reg.QueryValueEx.side_effect = [(kind, 4), (image, 2)]
                 with self.assertRaises(routing._ForeignFilter):
                     routing._driver_file()
-
-    @unittest.skipUnless(os.name == 'nt', 'Windows Run entry')
-    def test_startup_value_cannot_be_claimed_or_removed_from_another_root(self):
-        reg = MagicMock()
-        value = {}
-        def query(*args):
-            if 'command' not in value:
-                raise FileNotFoundError()
-            return value['command'], 1
-        reg.QueryValueEx.side_effect = query
-        reg.SetValueEx.side_effect = lambda *args: value.update(command=args[-1])
-        reg.DeleteValue.side_effect = lambda *args: value.clear()
-        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {'winreg': reg}), \
-                patch.dict(os.environ, {'LOCALAPPDATA': folder}):
-            root, other = Path(folder) / 'space one', Path(folder) / 'other'
-            self.assertTrue(routing._startup(root, True))
-            self.assertTrue(routing._startup(root))
-            self.assertFalse(routing._startup(other))
-            for change in (True, False):
-                with self.assertRaisesRegex(ValueError, '另一个工作台'):
-                    routing._startup(other, change)
-            self.assertTrue(routing._startup(root))
-            self.assertFalse(routing._startup(root, False))
-            self.assertFalse(routing._startup(root))
 
 
 if __name__ == '__main__':

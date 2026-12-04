@@ -126,6 +126,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = service.state()
             elif key == ('GET', '/api/catalog'):
                 result = service.catalog_state()
+            elif key == ('GET', '/api/startup'):
+                result = service.process_routing.startup_settings()
+            elif key == ('POST', '/api/startup'):
+                result = service.process_routing.startup_settings(value)
             elif key == ('GET', '/api/process-routing'):
                 result = service.process_routing.state()
             elif key == ('PUT', '/api/process-routing'):

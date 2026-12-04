@@ -11,6 +11,7 @@ import webbrowser
 
 from proxyworkbench.server import ControlServer
 from proxyworkbench.system_proxy import atomic_json
+from proxyworkbench.login_settings import record_login
 from proxyworkbench.runtime import asset_root, data_root
 
 
@@ -23,7 +24,9 @@ def main(argv=None):
     parser.add_argument('--guardian', nargs=2, metavar=('JOURNAL', 'LEASE_ID'), help=argparse.SUPPRESS)
     parser.add_argument('--launch-app', metavar='SAVED_KEY', help='使用已保存的应用连接设置启动')
     parser.add_argument('--process-routing-login', action='store_true', help='登录时恢复已启用的进程分流')
+    parser.add_argument('--background-login', action='store_true', help='以登录启动方式打开后台')
     args = parser.parse_args(argv)
+    login_launch = args.process_routing_login or args.background_login
     if args.guardian:
         from proxyworkbench.guardian import watch
         watch(*args.guardian)
@@ -35,6 +38,8 @@ def main(argv=None):
         return
     local = root / '.local'
     local.mkdir(parents=True, exist_ok=True)
+    if login_launch:
+        record_login(root, 'starting', '已收到登录启动命令，正在启动后台。')
     # OS byte lock closes with the process, unlike a stale PID file.
     handle = (local / 'instance.lock').open('a+b')
     if handle.tell() == 0:
@@ -60,6 +65,8 @@ def main(argv=None):
                 health = json.load(response)
             if health.get('app') != 'proxy-patchbay' or health.get('instance_id') != record['instance_id']:
                 raise RuntimeError()
+            if login_launch:
+                record_login(root, 'already_running', 'FlowDesk 后台已在运行。')
             if not args.no_browser:
                 webbrowser.open(url)
             return
@@ -83,8 +90,8 @@ def main(argv=None):
     atomic_json(local / 'server.json', {'pid': os.getpid(), 'port': server.server_port, 'instance_id': server.instance_id})
     # The HKCU entry is opt-in and tied to this installation and data directory.
     # Ordinary starts also resume it, covering a simultaneous launch at sign-in.
-    if args.process_routing_login or not args.no_discovery:
-        server.service.process_routing.resume_login()
+    if login_launch or not args.no_discovery:
+        server.service.process_routing.resume_login(login_launch=login_launch)
     url = f'http://127.0.0.1:{server.server_port}'
     if sys.stdout:
         print(url, flush=True)

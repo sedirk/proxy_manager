@@ -32,6 +32,7 @@
 #process-engine[data-state="unavailable"]::before { background: var(--amber); }
 .process-autostart { display: inline-flex; align-items: center; gap: 7px; margin-top: 8px; color: #b5c6d3; font-size: 11px; }
 .process-autostart input, .process-check input { accent-color: var(--accent); margin: 0; }
+.process-autostart-note { margin: 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .process-feedback { min-height: 29px; margin: 3px 1px; color: #a4bfbe; font-size: 12px; }
 .process-feedback[data-dirty="true"] { color: #ebcc97; }
 #process-error { margin: 0 0 12px; overflow-wrap: anywhere; }

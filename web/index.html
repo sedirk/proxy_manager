@@ -39,7 +39,7 @@
       <a class="brand" href="#" aria-label="流向工作台"><span class="brand-mark"><svg><use href="#i-flow"/></svg></span><span><strong>流向</strong><small>本机代理工作台</small></span></a>
       <div class="header-divider"></div>
       <span class="workspace-name">个人工作空间 <span class="local-tag">LOCAL</span></span>
-      <div class="header-actions"><span id="service-status" class="service-status"><i></i>连接本机服务…</span><button id="discover-button" class="button button-quiet"><svg><use href="#i-scan"/></svg>自动检测</button><button id="shutdown-button" class="text-button" title="关闭网页不会退出后台。退出服务会先恢复本工具系统接入并停止中继。">退出后台</button><button id="help-button" class="icon-button" aria-label="使用与能力边界"><svg><use href="#i-info"/></svg></button></div>
+      <div class="header-actions"><span id="service-status" class="service-status"><i></i>连接本机服务…</span><button id="discover-button" class="button button-quiet"><svg><use href="#i-scan"/></svg>自动检测</button><button id="startup-button" class="text-button" type="button" aria-haspopup="dialog" aria-controls="startup-dialog">开机自启</button><button id="shutdown-button" class="text-button" title="关闭网页不会退出后台。退出服务会先恢复本工具系统接入并停止中继。">退出后台</button><button id="help-button" class="icon-button" aria-label="使用与能力边界"><svg><use href="#i-info"/></svg></button></div>
     </header>
 
     <nav class="workspace-tabs" aria-label="工作区视图" role="tablist">
@@ -59,7 +59,8 @@
         </header>
         <div class="process-control">
           <div><strong id="process-engine">正在读取引擎状态…</strong><p id="process-engine-message"></p>
-            <label class="process-autostart"><input id="process-autostart" type="checkbox" disabled>登录 Windows 后自动启动分流</label></div>
+            <label class="process-autostart"><input id="process-autostart" type="checkbox" aria-describedby="process-autostart-note" disabled>登录时启动 FlowDesk 并恢复分流规则</label>
+            <p id="process-autostart-note" class="process-autostart-note"></p></div>
           <div class="process-actions">
             <button id="process-install" class="button button-outline" hidden title="安装 Windows Packet Filter 驱动，Windows 可能要求管理员确认">安装进程分流组件</button>
             <button id="process-save" class="button button-outline" disabled>保存规则</button>
@@ -160,6 +161,21 @@
   </div>
 
   <input id="import-file" type="file" accept="application/json,.json" hidden>
+  <dialog id="startup-dialog" class="modal startup-dialog" aria-labelledby="startup-title">
+    <div class="modal-heading"><h2 id="startup-title">开机自启</h2><button type="button" class="icon-button" data-close-dialog aria-label="关闭开机自启设置"><svg><use href="#i-close"/></svg></button></div>
+    <div class="modal-content">
+      <label class="startup-setting" for="startup-toggle">
+        <span id="startup-label">登录 Windows 后在后台启动 FlowDesk</span>
+        <input id="startup-toggle" type="checkbox" role="switch" aria-labelledby="startup-label" aria-describedby="startup-routing" disabled hidden>
+      </label>
+      <p id="startup-status" class="startup-status" role="status">正在读取 Windows 启动设置…</p>
+      <p id="startup-detail" hidden></p>
+      <p id="startup-routing"></p>
+      <div id="startup-last" class="startup-last" hidden><h3>最近一次登录启动</h3><span id="startup-last-time"></span> <span id="startup-last-result"></span></div>
+      <p id="startup-error" class="notice danger" role="alert" hidden></p>
+    </div>
+    <div class="modal-actions"><button id="startup-refresh" type="button" class="button button-outline">重新读取</button><button type="button" class="button button-quiet" data-close-dialog>关闭</button></div>
+  </dialog>
   <dialog id="process-rule-dialog" class="modal process-dialog" aria-labelledby="process-rule-title">
     <form id="process-rule-form">
       <div class="modal-heading"><h2 id="process-rule-title">添加规则</h2><button type="button" class="icon-button" data-process-close aria-label="关闭规则编辑"><svg><use href="#i-close"/></svg></button></div>

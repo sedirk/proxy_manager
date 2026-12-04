@@ -88,8 +88,12 @@
     el('engine-message').textContent = online ? engine?.message || '' : observed ? '可以点击「刷新状态」重新读取。' : '';
     el('autostart').checked = engine?.autostart === true;
     const mayEnableLogin = running && !needsStop && engine.applied === true && !conflict && !changed;
-    el('autostart').disabled = !ready || (!engine?.autostart && !mayEnableLogin);
-    el('autostart').parentElement.title = !engine?.autostart && !mayEnableLogin ? '先启动已保存的规则即可开启登录启动。' : '';
+    el('autostart').indeterminate = !!engine?.autostart_error;
+    el('autostart').disabled = !ready || !!engine?.autostart_error || (!engine?.autostart && !mayEnableLogin);
+    el('autostart-note').textContent = !online ? '' : engine?.autostart_error ? '登录启动状态未知：' + engine.autostart_error : engine?.autostart
+      ? '关闭分流恢复后，FlowDesk 后台仍会随登录启动。'
+      : mayEnableLogin ? '只需启动后台时，请点顶部「开机自启」。'
+      : '请先启动已保存的规则。只需启动后台时，请点顶部「开机自启」。';
     el('draft-state').textContent = conflict ? '已保存的规则在其他窗口发生变化。请先恢复最新规则，再继续编辑。' :
       changed ? '草稿有改动，保存后才能应用。' : !draft ? '' : needsStop ? '请再次停止并清理，再启动已保存的规则。' : running ?
       (engine.applied ? '已保存的规则正在使用。' : '已保存规则，等待应用到新连接。') : '规则已保存。';
@@ -407,8 +411,10 @@
     });
     el('refresh').addEventListener('click', () => refresh(true));
     el('log-mode').addEventListener('change', drawLog);
+    document.addEventListener('flowdesk:startup-changed', () => refresh());
     document.addEventListener('keydown', event => {
-      if (active && !hasOpenDialog() && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      if (active && !hasOpenDialog() && !document.querySelector('#startup-dialog[open]') &&
+          (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         if (!el('save').disabled) saveDraft();
       }

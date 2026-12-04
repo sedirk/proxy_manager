@@ -114,7 +114,87 @@ async function pickFile(xml) {
 }
 async function check(name, test) { await test(); count++; console.log('ok', name); }
 
+async function testStartupSettings() {
+  const product = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
+  const start = product.indexOf('  function bindStartupSettings() {');
+  const end = product.indexOf('  bindStartupSettings();', start);
+  assert(start >= 0 && end > start);
+  const nodes = new Map([...html.matchAll(/\bid="(startup-[^"]+)"/g)].map(match => ['#' + match[1], new Element()]));
+  const startup = key => nodes.get('#startup-' + key);
+  let persisted = {enabled:false, available:true, restore_routing:false, message:'', last_login:null};
+  let nextGet, failRead = false, failAfterWrite = false;
+  const requests = [];
+  async function startupApi(url, method='GET', body) {
+    assert.equal(url, '/api/startup');
+    requests.push(method);
+    if (method === 'POST') {
+      persisted = {...persisted, enabled:body.enabled, restore_routing:persisted.restore_routing && body.enabled};
+      if (failAfterWrite) throw Error('fixture response lost');
+    } else if (failRead) throw Error('fixture read failed');
+    else if (nextGet) return nextGet;
+    return clone(persisted);
+  }
+  const notices = [];
+  vm.runInNewContext(product.slice(start, end) + '\nbindStartupSettings();', {
+    $: selector => nodes.get(selector), api:startupApi, CustomEvent:class {constructor(type){this.type=type;}},
+    document:{dispatchEvent:event => notices.push(event.type)}
+  });
+  await check('startup dialog reads Windows settings on every open and ignores duplicate requests while pending', async () => {
+    let resolve;
+    nextGet = new Promise(done => { resolve = done; });
+    const open = startup('button').fire('click');
+    await startup('refresh').fire('click');
+    assert.equal(startup('dialog').open, true);
+    assert.equal(startup('toggle').disabled, true);
+    assert.deepEqual(requests, ['GET']);
+    resolve(clone(persisted));
+    nextGet = null;
+    await open;
+    assert.equal(startup('toggle').disabled, false);
+    assert.equal(startup('status').textContent, '已关闭');
+    assert.equal(startup('last').hidden, true);
+    startup('toggle').checked = true;
+    await startup('toggle').fire('change');
+    assert.equal(persisted.enabled, true);
+    assert.equal(persisted.restore_routing, false);
+    assert.equal(startup('toggle').checked, true);
+    assert.deepEqual(notices, ['flowdesk:startup-changed']);
+    startup('dialog').close();
+    persisted = {...persisted, restore_routing:true, last_login:{time:'2026-01-01T10:30:12+08:00', status:'ok', message:'已恢复分流'}};
+    await startup('button').fire('click');
+    assert.match(startup('routing').textContent, /关闭开机自启也会关闭分流恢复/);
+    assert.equal(startup('last').hidden, false);
+    assert.equal(startup('last-result').textContent, '已恢复分流');
+    assert.match(startup('last-time').textContent, /2026/);
+  });
+  await check('a lost write response shows the error and rechecks the actual saved switch', async () => {
+    failAfterWrite = true;
+    startup('toggle').checked = false;
+    await startup('toggle').fire('change');
+    assert.deepEqual(requests.slice(-2), ['POST','GET']);
+    assert.equal(startup('toggle').checked, false);
+    assert.equal(startup('status').textContent, '已关闭');
+    assert.equal(startup('error').hidden, false);
+    assert.match(startup('error').textContent, /fixture response lost/);
+  });
+  await check('read failures hide unverified switch state and external restrictions explain a disabled switch', async () => {
+    failRead = true;
+    await startup('refresh').fire('click');
+    assert.equal(startup('toggle').hidden, true);
+    assert.equal(startup('toggle').disabled, true);
+    assert.equal(startup('status').textContent, '状态未知');
+    assert.match(startup('error').textContent, /fixture read failed/);
+    failRead = false;
+    persisted = {...persisted, available:false, message:'Windows 已禁用启动项'};
+    await startup('refresh').fire('click');
+    assert.equal(startup('toggle').hidden, false);
+    assert.equal(startup('toggle').disabled, true);
+    assert.equal(startup('detail').textContent, persisted.message);
+  });
+}
+
 (async () => {
+  await testStartupSettings();
   const view = context.window.FlowDeskProcessRules;
   await check('loads its API only when selected, shows escaped rule fields and actual connection evidence', async () => {
     view.setActive(false,api);assert.equal(calls.length,0);

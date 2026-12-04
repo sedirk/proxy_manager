@@ -19,13 +19,12 @@ import threading
 from .app_launch import _external_libraries
 from . import capture_windows
 from .process_rules import normalize_profile
-from .runtime import asset_root, frozen
-from .system_proxy import atomic_json, lease_lock
+from .runtime import asset_root
+from .login_settings import LoginSettings, record_login
+from .system_proxy import atomic_json
 
 EMPTY = {'proxies': [], 'rules': [], 'default_action': 'direct'}
 LIB_HASH = '2d7b0b308f0eff53d3018e0c5098d34a03a4a320e57457f9edad2ef113378737'
-RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
-RUN_NAME = 'FlowDesk Process Routing'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 DRIVER_HASH = '8623a9c34531cf73de4286ad518b84af03a331c78959769a1ca38723e3258984'
 DRIVER_PRODUCT = '{4EC4289E-7F4B-424C-8EA9-B7AC9850FFBE}'
@@ -148,42 +147,6 @@ def _require_installation():
     available, _, reason = _installation(verify=True)
     if not available:
         raise ValueError(reason)
-
-
-def _startup(root, change=None):
-    if os.name != 'nt':
-        if change:
-            raise ValueError('登录启动仅适用于 Windows')
-        return False
-    import winreg
-    exe = Path(sys.executable)
-    if not frozen() and exe.with_name('pythonw.exe').exists():
-        exe = exe.with_name('pythonw.exe')
-    argv = [str(exe)] + ([] if frozen() else [str(asset_root() / 'run.py')])
-    argv += ['--process-routing-login', '--no-browser', '--data-root', str(root.resolve())]
-    command = subprocess.list2cmdline(argv)
-    if change is None:
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-                return command == winreg.QueryValueEx(key, RUN_NAME)[0]
-        except FileNotFoundError:
-            return False
-    lock_dir = Path(os.environ['LOCALAPPDATA']) / 'FlowDesk' / 'ProcessRouting'
-    # Different project roots share this per-user Run value. Only writes need
-    # the interprocess lock; opening the status page creates no registry key.
-    with lease_lock(lock_dir / 'login'):
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
-            try:
-                current = winreg.QueryValueEx(key, RUN_NAME)[0]
-            except FileNotFoundError:
-                current = None
-            if current is not None and command != current:
-                raise ValueError('同名登录项属于另一个工作台，请先在原工作台关闭登录启动')
-            if change and current is None:
-                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, command)
-            elif not change and current == command:
-                winreg.DeleteValue(key, RUN_NAME)
-    return change
 
 
 def _applications(profile):
@@ -464,6 +427,7 @@ class ProcessRouting:
         self.root = Path(root)
         self.control_port = control_port
         self.file = self.root / '.local' / 'process-routing.json'
+        self.login = LoginSettings(self.root)
         self.login_file = self.file.with_name('process-routing-login.json')
         self.lock, self.log_lock = threading.RLock(), threading.Lock()
         self.events = deque(maxlen=500)
@@ -522,8 +486,13 @@ class ProcessRouting:
             with self.log_lock:
                 events = list(reversed(self.events))
                 conns = list(self.connections.values()) if running else []
+            try:
+                restore = self.login.routing_enabled()
+                login_error = ''
+            except ValueError as exc:
+                restore, login_error = None, str(exc)
             return {'profile': profile, 'engine': {'available': available, 'running': running,
-                    'applied': bool(running and self.applied == profile), 'autostart': _startup(self.root),
+                    'applied': bool(running and self.applied == profile), 'autostart': restore, 'autostart_error': login_error,
                     'needs_stop': needs_stop, 'can_install': repairable and not running and not needs_stop and self.installer is None,
                     'message': message, 'connections': conns, 'name': 'FlowDesk · Windows Packet Filter'}, 'events': events}
 
@@ -549,7 +518,13 @@ class ProcessRouting:
     def start(self, expected=None):
         with self.lock:
             self._check_open()
-            self._apply(self._checked_profile(expected), remember=_startup(self.root))
+            profile = self._checked_profile(expected)
+            try:
+                remember = self.login.routing_enabled(fresh=True)
+            except ValueError:
+                # Manual routing remains usable when Windows cannot report login settings.
+                remember = False
+            self._apply(profile, remember=remember)
             return self.state()
 
     def _apply(self, profile, remember):
@@ -646,7 +621,7 @@ class ProcessRouting:
                 if not (self.active and self.active.alive() and self.applied == profile):
                     raise ValueError('请先成功启动已保存的规则，再开启登录启动')
                 atomic_json(self.login_file, profile)
-            _startup(self.root, enabled)
+            self.login.set_enabled(enabled, routing=True)
             return self.state()
 
     def close(self):
@@ -654,13 +629,30 @@ class ProcessRouting:
             self.closed = True
             self._retire()
 
-    def resume_login(self):
+    def startup_settings(self, value=None):
         with self.lock:
-            if not self.closed and _startup(self.root):
-                try:
+            self._check_open()
+            if value is not None:
+                self.login.set_enabled(value['enabled'])
+            return self.login.state()
+
+    def resume_login(self, login_launch=False):
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                if self.login.routing_enabled(fresh=True):
                     profile = normalize_profile(json.loads(self.login_file.read_text('utf-8-sig')))
                     self._apply(profile, remember=False)
-                except FileNotFoundError:
-                    self.message = '尚未记录通过验证的登录规则，请手动启动一次以确认规则'
-                except (ValueError, OSError, RuntimeError) as exc:
-                    self.message = '登录启动未完成：' + str(exc)
+                    result = '后台已启动，已恢复上次确认的分流规则。'
+                else:
+                    result = '后台已启动。'
+                status = 'started'
+            except FileNotFoundError:
+                result = self.message = '尚未记录通过验证的登录规则，请手动启动一次以确认规则'
+                status = 'error'
+            except (ValueError, OSError, RuntimeError) as exc:
+                result = self.message = '登录启动未完成：' + str(exc)
+                status = 'error'
+            if login_launch:
+                record_login(self.root, status, result)

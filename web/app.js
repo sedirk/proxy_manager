@@ -729,6 +729,86 @@
   async function systemAction(action) {await task($(`#system-${action}-button`),async()=>{const lease_id=state.system.id;if(!lease_id)throw new Error('系统接入会话已变化，请先刷新状态。');await api(`/api/system/${action}`,'POST',{lease_id});await refresh(false);activity(action==='confirm'?'用户已确认保留本次系统接入；真实应用证据需另行记录。':'已请求恢复原系统代理。','系统变更');});}
 
   $('#discover-button').addEventListener('click',discover);$('#save-button').addEventListener('click',save);$('#preview-button').addEventListener('click',()=>{$('#preview-start-button').hidden=false;preview();});$('#start-button').addEventListener('click',()=>{$('#preview-start-button').hidden=false;preview();});$('#preview-start-button').addEventListener('click',start);$('#stop-button').addEventListener('click',stop);
+  function bindStartupSettings() {
+    const dialog = $('#startup-dialog');
+    const toggle = $('#startup-toggle');
+    const refresh = $('#startup-refresh');
+    const status = $('#startup-status');
+    const error = $('#startup-error');
+    let current = null;
+    let pending = false;
+
+    function show(result) {
+      if (typeof result?.enabled !== 'boolean' || typeof result.available !== 'boolean' ||
+          typeof result.restore_routing !== 'boolean') {
+        throw new Error('本机服务返回的登录启动状态不完整。');
+      }
+      current = result;
+      toggle.hidden = false;
+      toggle.checked = result.enabled;
+      status.textContent = result.enabled ? '已开启' : '已关闭';
+      $('#startup-detail').textContent = result.message || '';
+      $('#startup-detail').hidden = !result.message;
+      $('#startup-routing').textContent = result.restore_routing
+        ? '登录时会同时恢复已保存的分流规则。关闭开机自启也会关闭分流恢复。'
+        : '如需登录时一起恢复分流规则，请在「进程分流」中开启。';
+      const last = result.last_login;
+      $('#startup-last').hidden = !last;
+      if (last) {
+        const date = new Date(last.time);
+        $('#startup-last-time').textContent = Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', {hour12:false}) : '时间未知';
+        $('#startup-last-result').textContent = last.message || last.status;
+      }
+    }
+
+    function clearObservation() {
+      current = null;
+      toggle.hidden = true;
+      toggle.checked = false;
+      $('#startup-detail').hidden = true;
+      $('#startup-routing').textContent = '';
+      $('#startup-last').hidden = true;
+    }
+
+    async function sync(enabled) {
+      if (pending) return;
+      const changing = typeof enabled === 'boolean';
+      if (changing && !current?.available) return;
+      pending = true;
+      toggle.disabled = true;
+      refresh.disabled = true;
+      error.hidden = true;
+      if (changing) toggle.checked = current.enabled;
+      else clearObservation();
+      status.textContent = changing ? '正在保存…' : '正在读取 Windows 启动设置…';
+      try {
+        show(changing ? await api('/api/startup', 'POST', {enabled}) : await api('/api/startup'));
+        if (changing) document.dispatchEvent(new CustomEvent('flowdesk:startup-changed'));
+      } catch (failure) {
+        clearObservation();
+        status.textContent = '状态未知';
+        let message = failure.message;
+        if (changing) {
+          // The write may have succeeded even if its response was interrupted.
+          try { show(await api('/api/startup')); }
+          catch (readError) { message += '。重新读取失败：' + readError.message; }
+        }
+        error.textContent = message;
+        error.hidden = false;
+      } finally {
+        pending = false;
+        refresh.disabled = false;
+        toggle.disabled = !current?.available;
+      }
+    }
+    $('#startup-button').addEventListener('click', () => {
+      dialog.showModal();
+      return sync();
+    });
+    refresh.addEventListener('click', () => sync());
+    toggle.addEventListener('change', () => sync(toggle.checked));
+  }
+  bindStartupSettings();
   $('#help-button').addEventListener('click',()=>$('#help-dialog').showModal());$$('[data-close-dialog]').forEach(button=>button.addEventListener('click',()=>button.closest('dialog').close()));
   $('#rename-button').addEventListener('click',()=>{const value=prompt('方案名称',state.plan.name);if(value?.trim()){checkpoint();state.plan.name=value.trim();changed('已修改方案名称。',false);}});
   $('#export-button').addEventListener('click',()=>exportData('plan'));$('#diagnostic-export-button').addEventListener('click',()=>exportData('diagnostics'));$('#import-button').addEventListener('click',()=>$('#import-file').click());$('#import-file').addEventListener('change',async event=>{const file=event.target.files[0];if(!file)return;try{if(file.size>2*1024*1024)throw new Error('方案文件超过 2 MiB。');const plan=normalizePlan(JSON.parse(await file.text()));checkpoint();state.plan=plan;const c=plan.channels.find(c=>category(c.app_id)!=='codex');state.selected=c?{kind:'channel',id:c.id}:{kind:'context',id:'dns'};changed('已导入设计方案；只读取允许的方案字段，不导入认证或系统设置。');requestAnimationFrame(fit);}catch(error){toast(error.message,true);}event.target.value='';});
